@@ -327,12 +327,11 @@ export const stmt = {
   deleteEpisodesForShow: db.prepare<void, [number]>(`DELETE FROM episodes WHERE show_id = ?`),
 
   // Queries
-  upcomingEpisodes: db.prepare<UpcomingEpisodeRow, []>(`
+  episodesBetween: db.prepare<UpcomingEpisodeRow, [string, string]>(`
     SELECT e.*, s.name AS show_name, s.image AS show_image, s.network, s.watching_on, s.watching_on_logo
-    FROM episodes e
-    JOIN shows s ON s.id = e.show_id
-    WHERE e.airdate >= date('now', '-1 day')
-    ORDER BY e.airdate ASC, e.airtime ASC
+    FROM episodes e JOIN shows s ON s.id = e.show_id
+    WHERE e.airdate BETWEEN ? AND ?
+    ORDER BY e.airdate, e.airtime, s.name, e.season, e.number
   `),
   nextEpPerShow: db.prepare<NextEpisodeRow, []>(`
     SELECT e.*, s.name AS show_name, s.image AS show_image, s.network
@@ -382,12 +381,14 @@ export const stmt = {
       game_date=excluded.game_date, starts_at=excluded.starts_at, status=excluded.status,
       home_team=excluded.home_team, away_team=excluded.away_team,
       home_score=excluded.home_score, away_score=excluded.away_score,
-      home_starting_pitcher=excluded.home_starting_pitcher,
-      away_starting_pitcher=excluded.away_starting_pitcher,
+      home_starting_pitcher=COALESCE(excluded.home_starting_pitcher, games.home_starting_pitcher),
+      away_starting_pitcher=COALESCE(excluded.away_starting_pitcher, games.away_starting_pitcher),
       tv_channel=excluded.tv_channel,
       venue=excluded.venue
   `),
-  deleteGamesForTeam: db.prepare<void, [number]>(`DELETE FROM games WHERE team_id = ?`),
+  deleteFutureGames: db.prepare<void, [number, string, string]>(`
+    DELETE FROM games WHERE team_id = ? AND game_date > ? AND game_date <= ?
+  `),
   setGameAttendance: db.prepare<void, [number, string, number]>(`
     INSERT INTO game_attendance (team_id, external_id, attending, updated_at)
     VALUES (?, ?, ?, CURRENT_TIMESTAMP)
@@ -398,7 +399,7 @@ export const stmt = {
   clearGameAttendance: db.prepare<void, [number, string]>(`
     DELETE FROM game_attendance WHERE team_id = ? AND external_id = ?
   `),
-  upcomingGames: db.prepare<UpcomingGameRow, []>(`
+  gamesBetween: db.prepare<UpcomingGameRow, [string, string]>(`
     SELECT g.*, t.slug AS team_slug, t.name AS team_name, t.logo AS team_logo,
       t.primary_color AS team_primary_color, t.league, t.sport,
       CASE WHEN g.home_team = t.name THEN 1 ELSE 0 END AS is_home,
@@ -406,7 +407,7 @@ export const stmt = {
     FROM games g
     JOIN teams t ON t.id = g.team_id
     LEFT JOIN game_attendance a ON a.team_id = g.team_id AND a.external_id = g.external_id
-    WHERE g.game_date >= date('now')
+    WHERE g.game_date BETWEEN ? AND ?
     ORDER BY g.game_date ASC, g.starts_at ASC
   `)
 };

@@ -1,33 +1,26 @@
 <script lang="ts">
   import { ArrowLeft } from 'lucide-svelte';
   import type { PageData } from './$types';
-  import type { EpisodeRow } from '$lib/server/db';
+  import { isDateKey } from '$lib/calendar';
 
   export let data: PageData;
 
-  const { show, seasons } = data;
-  const lastSeasonNum = seasons.length > 0 ? seasons[seasons.length - 1].num : 0;
-  const isEnded = /ended/i.test(show.status || '');
+  $: ({ show, seasons, latest, next } = data);
+  $: currentSeason = latest?.season ?? next?.season ?? seasons[0]?.num;
 
-  type Season = typeof seasons[number];
+  const dates = new Intl.DateTimeFormat('en-US', {
+    month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC'
+  });
+  const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
 
-  function finaleType(ep: EpisodeRow, season: Season): 'series' | 'season' | null {
-    const isLastInSeason = ep === season.episodes[season.episodes.length - 1];
-    if (!isLastInSeason) return null;
-    return (season.num === lastSeasonNum && isEnded) ? 'series' : 'season';
+  function seasonRange(season: PageData['seasons'][number]): string {
+    const days = season.episodes.map(ep => ep.airdate).filter(isDateKey).sort();
+    if (!days.length) return '';
+    return dates.formatRange(new Date(days[0]), new Date(days[days.length - 1]));
   }
 
-  function shortDate(iso: string | null): string {
-    if (!iso) return '';
-    const d = new Date(iso + 'T00:00:00');
-    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  }
-
-  function isPast(iso: string | null): boolean {
-    if (!iso) return false;
-    const d = new Date(iso + 'T00:00:00');
-    const today = new Date(); today.setHours(0,0,0,0);
-    return d < today;
+  function relativeDay(date: string, today: string): string {
+    return relative.format((Date.parse(date) - Date.parse(today)) / 86_400_000, 'day');
   }
 </script>
 
@@ -35,7 +28,7 @@
   <title>{show.name} · Tracker</title>
 </svelte:head>
 
-<a href="/" class="back-link"><ArrowLeft size={14} /> back</a>
+<a href="/shows" class="back-link"><ArrowLeft size={14} /> Shows</a>
 
 <div class="show-header">
   {#if show.image}<img src={show.image} alt="" class="show-poster" />{/if}
@@ -55,32 +48,60 @@
   </div>
 </div>
 
-{#each seasons as season}
-  <section class="season">
-    <h3 class="season-header">Season {season.num}</h3>
+{#if latest || next}
+  <div class="highlights">
+    {#each [latest, next] as ep, i}
+      {#if ep}
+        <div>
+          <h3 class="section-header">{i === 0 ? 'Latest episode' : 'Next episode'}</h3>
+          <div class="highlight-title">
+            <span class="mono">S{ep.season ?? 0} E{ep.number ?? '–'}</span> {ep.name || 'TBA'}
+          </div>
+          <div class="ep-date">{dates.format(new Date(ep.airdate))} · {relativeDay(ep.airdate, data.today)}</div>
+        </div>
+      {/if}
+    {/each}
+  </div>
+{/if}
+
+{#each seasons as season (show.id + ':' + season.num)}
+  <details class="season" open={season.num === currentSeason}>
+    <summary>
+      <strong>Season {season.num}</strong>
+      <span>{seasonRange(season)}</span>
+    </summary>
     <div class="ep-grid">
       {#each season.episodes as ep, i}
-        <div class="ep-card stagger-in" style="animation-delay: {i * 40}ms" class:aired={isPast(ep.airdate)}>
+        <div class="ep-card">
           {#if ep.image}
-            <img src={ep.image} alt="" class="ep-img" />
+            <img src={ep.image} alt="" class="ep-img" loading="lazy" />
           {:else}
             <div class="ep-img-placeholder"></div>
           {/if}
           <div class="ep-body">
-            <div class="ep-num mono">E{String(ep.number).padStart(2, '0')}</div>
+            <div class="ep-num mono">E{ep.number == null ? '–' : String(ep.number).padStart(2, '0')}</div>
             <div class="ep-name">
               {ep.name || 'TBA'}
-              {#if finaleType(ep, season) === 'series'}<span class="badge badge-series">series finale</span>
-              {:else if finaleType(ep, season) === 'season'}<span class="badge badge-season">season finale</span>
+              {#if i === season.episodes.length - 1}
+                {#if season === seasons[0] && /ended/i.test(show.status || '')}
+                  <span class="episode-note">series finale</span>
+                {:else if season !== seasons[0]}
+                  <span class="episode-note">season finale</span>
+                {/if}
               {/if}
             </div>
-            {#if ep.airdate}<div class="ep-date">{shortDate(ep.airdate)}</div>{/if}
+            <div class="ep-date">
+              {isDateKey(ep.airdate) ? dates.format(new Date(ep.airdate)) : 'Date TBA'}
+              {#if ep.runtime} · {ep.runtime} min{/if}
+            </div>
             {#if ep.summary}<div class="ep-summary">{ep.summary.length > 120 ? ep.summary.slice(0, 120) + '…' : ep.summary}</div>{/if}
           </div>
         </div>
       {/each}
     </div>
-  </section>
+  </details>
+{:else}
+  <p class="muted">No episodes announced.</p>
 {/each}
 
 <style>
@@ -101,19 +122,14 @@
     margin-bottom: 32px;
   }
   .show-poster {
-    width: 120px;
+    width: clamp(84px, 22vw, 120px);
+    align-self: flex-start;
     height: auto;
     border-radius: var(--radius-lg);
     flex-shrink: 0;
     object-fit: cover;
   }
   .show-info { flex: 1; min-width: 0; }
-  .show-info h2 {
-    margin: 0;
-    font-size: 20px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-  }
   .show-meta {
     display: flex;
     align-items: center;
@@ -129,19 +145,25 @@
     margin: 12px 0 0;
   }
 
-  .season { margin-bottom: 28px; }
-  .season-header {
-    font-size: 12px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--muted);
-    margin: 0 0 8px;
+  .highlights {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+    gap: 16px;
+    border-top: 1px solid var(--border);
+    padding-top: 16px;
+    margin-bottom: 24px;
+    overflow-wrap: anywhere;
   }
-
-  .aired { opacity: 1; }
+  .highlight-title { margin-top: 4px; font-weight: 600; }
+  .highlight-title .mono { color: var(--secondary); font-size: 12px; margin-right: 6px; }
+  .season { border-top: 1px solid var(--border); }
+  summary { padding: 14px 0; cursor: pointer; }
+  summary strong { margin-right: 8px; }
+  summary span { color: var(--secondary); font-size: 12px; display: inline-block; }
+  summary::marker { color: var(--muted); }
 
   .ep-grid {
+    margin-bottom: 24px;
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
     gap: 10px;
@@ -151,11 +173,6 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     overflow: hidden;
-    transition: transform 200ms var(--ease-out), border-color 200ms var(--ease-out);
-  }
-  .ep-card:hover {
-    transform: translateY(-2px);
-    border-color: var(--border-active);
   }
   .ep-img {
     width: 100%;
@@ -187,28 +204,8 @@
   }
   .ep-summary {
     font-size: 12px;
-    color: var(--muted);
+    color: var(--secondary);
     line-height: 1.5;
     margin-top: 6px;
-  }
-
-  .badge {
-    display: inline-block;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.03em;
-    text-transform: uppercase;
-    padding: 1px 6px;
-    border-radius: var(--radius-sm);
-    margin-left: 4px;
-    vertical-align: 1px;
-  }
-  .badge-season {
-    background: rgba(255, 180, 50, 0.12);
-    color: #f0b030;
-  }
-  .badge-series {
-    background: var(--accent-subtle);
-    color: var(--accent);
   }
 </style>

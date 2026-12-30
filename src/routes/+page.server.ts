@@ -1,10 +1,28 @@
 import { stmt } from '$lib/server/db';
-import { refreshAllShows, refreshShow, trackFromTmdb } from '$lib/server/refresh';
-import { fail } from '@sveltejs/kit';
+import { refreshAllShows, trackFromTmdb } from '$lib/server/refresh';
+import { dateKey, isDateKey, monday, shift } from '$lib/calendar';
+import { error, fail } from '@sveltejs/kit';
 import type { PageServerLoad, Actions } from './$types';
 
-export const load: PageServerLoad = async () => {
-  const episodes = stmt.upcomingEpisodes.all();
+export const load: PageServerLoad = ({ url }) => {
+  const today = dateKey(new Date());
+  const day = url.searchParams.get('day') ?? today;
+  if (!isDateKey(day) || day < '0001-01-01' || day > '9998-12-31') {
+    error(400, 'Invalid schedule date');
+  }
+
+  const start = monday(day);
+  const week = stmt.episodesBetween.all(start, shift(start, 6));
+  const counts = new Map<string, number>();
+  for (const { airdate } of week) {
+    if (airdate) counts.set(airdate, (counts.get(airdate) ?? 0) + 1);
+  }
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const date = shift(start, i);
+    return { date, count: counts.get(date) ?? 0 };
+  });
+
+  const episodes = week.filter(ep => ep.airdate === day);
   const shows = stmt.listShows.all();
 
   const seasonMax = stmt.seasonMaxEpisodes.all();
@@ -20,21 +38,14 @@ export const load: PageServerLoad = async () => {
     if (info && ep.number === info.max_number) {
       const isLastSeason = ep.season === info.max_season;
       const ended = /ended/i.test(showStatus.get(ep.show_id) || '');
-      ep.finale = isLastSeason && ended ? 'series' : 'season';
+      if (!isLastSeason) ep.finale = 'season';
+      else if (ended) ep.finale = 'series';
     }
   }
 
-  const episodeGroupsMap = new Map<string, typeof episodes>();
-  for (const ep of episodes) {
-    const key = ep.airdate || 'tba';
-    if (!episodeGroupsMap.has(key)) episodeGroupsMap.set(key, []);
-    episodeGroupsMap.get(key)!.push(ep);
-  }
-  const episodeGroups = Array.from(episodeGroupsMap.entries()).map(([date, episodes]) => ({ date, episodes }));
-
   const tracked = new Set(shows.filter((s) => s.tmdb_id).map((s) => s.tmdb_id!));
 
-  return { episodeGroups, shows, tracked };
+  return { episodes, hasShows: shows.length > 0, tracked, days, today, day };
 };
 
 export const actions: Actions = {
@@ -52,19 +63,5 @@ export const actions: Actions = {
       return fail(500, { error: String(err) });
     }
     return { tracked: tmdbId };
-  },
-  untrack: async ({ request }) => {
-    const data = await request.formData();
-    const showId = Number(data.get('show_id'));
-    if (!showId) return fail(400, { error: 'missing id' });
-    stmt.deleteShow.run(showId);
-    return { untracked: showId };
-  },
-  refreshOne: async ({ request }) => {
-    const data = await request.formData();
-    const showId = Number(data.get('show_id'));
-    if (!showId) return fail(400, { error: 'missing id' });
-    await refreshShow(showId);
-    return { refreshedOne: showId };
   }
 };

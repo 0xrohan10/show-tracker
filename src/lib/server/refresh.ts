@@ -66,6 +66,17 @@ function mergeEpisodes(tvmazeEps: TvmazeEpisode[], tmdbEps: TmdbEpisode[]): Tvma
   });
 }
 
+const replaceEpisodes = db.transaction((showId: number, episodes: EpisodeData[]) => {
+  stmt.deleteEpisodesForShow.run(showId);
+  for (const e of episodes) {
+    stmt.upsertEpisode.run(
+      showId, e.season, e.number, e.name,
+      e.airdate, e.airtime, e.runtime, e.summary, e.image
+    );
+  }
+  stmt.markRefreshed.run(showId);
+});
+
 /**
  * Track a new show from TMDB search results.
  */
@@ -97,18 +108,7 @@ export async function trackFromTmdb(tmdbId: number): Promise<ShowRow> {
     episodes = await fetchTmdbEpisodes(tmdbId);
   }
 
-  const eps = episodes;
-  const tx = db.transaction(() => {
-    stmt.deleteEpisodesForShow.run(row.id);
-    for (const e of eps) {
-      stmt.upsertEpisode.run(
-        row.id, e.season, e.number, e.name,
-        e.airdate, e.airtime, e.runtime, e.summary, e.image
-      );
-    }
-    stmt.markRefreshed.run(row.id);
-  });
-  tx();
+  replaceEpisodes(row.id, episodes);
   return row;
 }
 
@@ -182,18 +182,7 @@ export async function refreshShow(showId: number): Promise<ShowRow> {
 
   if (!episodes) throw new Error(`no source available for show ${row.name}`);
 
-  const eps = episodes;
-  const tx = db.transaction(() => {
-    stmt.deleteEpisodesForShow.run(row.id);
-    for (const e of eps) {
-      stmt.upsertEpisode.run(
-        row.id, e.season, e.number, e.name,
-        e.airdate, e.airtime, e.runtime, e.summary, e.image
-      );
-    }
-    stmt.markRefreshed.run(row.id);
-  });
-  tx();
+  replaceEpisodes(row.id, episodes);
   return row;
 }
 

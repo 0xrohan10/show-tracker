@@ -1,4 +1,5 @@
 import { db, stmt, type TeamRow } from './db';
+import { dateKey } from '../calendar';
 
 export interface TrackableTeam {
   slug: string;
@@ -99,8 +100,11 @@ export async function refreshTeam(teamId: number): Promise<TeamRow> {
   if (!row) throw new Error(`team ${teamId} not found`);
 
   const games = await fetchGames(row.slug);
+  if (!games.length) throw new Error(`empty schedule for ${row.name}`);
+  const today = dateKey(new Date());
   const tx = db.transaction(() => {
-    stmt.deleteGamesForTeam.run(row.id);
+    // Replace future fixtures only. Upsert results without erasing older seasons.
+    stmt.deleteFutureGames.run(row.id, today, `${today.slice(0, 4)}-12-31`);
     for (const game of games) {
       stmt.upsertGame.run(
         row.id,
@@ -160,7 +164,7 @@ function needsRefresh(team: TeamRow): boolean {
 }
 
 async function fetchBlueJaysGames(): Promise<GameData[]> {
-  const year = new Date().getFullYear();
+  const year = dateKey(new Date()).slice(0, 4);
   const url = new URL('https://statsapi.mlb.com/api/v1/schedule');
   url.searchParams.set('sportId', '1');
   url.searchParams.set('teamId', '141');
@@ -204,7 +208,7 @@ async function fetchArgosGames(): Promise<GameData[]> {
     const startsAt = kickoff ? new Date(kickoff) : timestamp ? new Date(Number(timestamp) * 1000) : null;
     if (!startsAt || Number.isNaN(startsAt.getTime())) return [];
 
-    const gameDate = kickoff ? kickoff.slice(0, 10) : startsAt.toISOString().slice(0, 10);
+    const gameDate = dateKey(startsAt);
     const awayAbbr = match(chunk, /<span class="visitor">[\s\S]*?<span class="text">([^<]+)<\/span>/);
     const homeAbbr = match(chunk, /<span class="host">[\s\S]*?<span class="text">([^<]+)<\/span>/);
     if (!awayAbbr || !homeAbbr) return [];

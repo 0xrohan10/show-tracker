@@ -1,3 +1,4 @@
+import { dateKey, isDateKey, released } from '$lib/calendar';
 import { stmt, type EpisodeRow } from '$lib/server/db';
 import { error } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
@@ -15,10 +16,20 @@ export const load: PageServerLoad = ({ params }) => {
     seasons.get(s)!.push(ep);
   }
 
+  const now = new Date();
+  const dated = episodes
+    .filter((ep): ep is EpisodeRow & { airdate: string } => isDateKey(ep.airdate))
+    .sort((a, b) => a.airdate.localeCompare(b.airdate) || (a.airtime ?? '').localeCompare(b.airtime ?? ''));
+  const latest = dated.findLast(ep => released(ep, now));
+  const next = dated.find(ep => !released(ep, now));
+
   return {
     show,
+    today: dateKey(now),
+    latest,
+    next,
     seasons: Array.from(seasons.entries())
-      .sort(([a], [b]) => a - b)
+      .sort(([a], [b]) => b - a)
       .map(([num, episodes]) => ({ num, episodes }))
   };
 };

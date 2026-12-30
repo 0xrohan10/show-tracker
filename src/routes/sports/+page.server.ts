@@ -1,11 +1,17 @@
 import { stmt } from '$lib/server/db';
+import { dateKey, isDateKey, monday, shift } from '$lib/calendar';
 import { TRACKABLE_TEAMS, ensureDefaultTeamsTracked, refreshAllTeams, refreshTeam as refreshSportsTeam } from '$lib/server/sports';
 import { fail } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async () => {
+export const load: PageServerLoad = async ({ url }) => {
   const bootstrapResults = await ensureDefaultTeamsTracked();
-  const games = stmt.upcomingGames.all();
+  const now = new Date();
+  const today = dateKey(now);
+  const requested = url.searchParams.get('week');
+  const week = isDateKey(requested) ? monday(requested) : null;
+  const upcoming = stmt.gamesBetween.all(today, '9999-12-31');
+  const games = week ? stmt.gamesBetween.all(week, shift(week, 6)) : upcoming;
   const teams = stmt.listTeams.all();
 
   const gameGroupsMap = new Map<string, typeof games>();
@@ -18,7 +24,10 @@ export const load: PageServerLoad = async () => {
 
   const teamCards = TRACKABLE_TEAMS.map((team) => {
     const trackedTeam = teams.find((t) => t.slug === team.slug);
-    const nextGame = trackedTeam ? games.find((game) => game.team_id === trackedTeam.id) : undefined;
+    const nextGame = upcoming.find(game => game.team_id === trackedTeam?.id &&
+      !/final|completed|game over|cancelled|postponed/i.test(game.status ?? '') &&
+      (!game.starts_at || Date.parse(game.starts_at) > now.getTime())
+    );
     return {
       ...team,
       tracked: Boolean(trackedTeam),
@@ -28,7 +37,7 @@ export const load: PageServerLoad = async () => {
     };
   });
 
-  return { gameGroups, teams, teamCards, bootstrapResults };
+  return { today, week, gameGroups, teams, teamCards, bootstrapResults };
 };
 
 export const actions: Actions = {
