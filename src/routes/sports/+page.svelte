@@ -173,7 +173,7 @@
 
   .team-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 12px;
   }
   .team-card { padding: 10px 0; border-block: 1px solid var(--border); }

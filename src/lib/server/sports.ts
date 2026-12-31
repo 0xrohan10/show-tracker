@@ -54,6 +54,16 @@ export const TRACKABLE_TEAMS: TrackableTeam[] = [
     short_name: 'Argos',
     logo: 'https://www.argonauts.ca/wp-content/themes/argonauts.ca/images/apple-touch-icon-180x180.png',
     primary_color: '#0A2240'
+  },
+  {
+    slug: 'raptors',
+    sport: 'basketball',
+    league: 'NBA',
+    external_id: '28',
+    name: 'Toronto Raptors',
+    short_name: 'Raptors',
+    logo: 'https://a.espncdn.com/i/teamlogos/nba/500/tor.png',
+    primary_color: '#111111'
   }
 ];
 
@@ -99,12 +109,16 @@ export async function refreshTeam(teamId: number): Promise<TeamRow> {
   const row = stmt.getTeamById.get(teamId);
   if (!row) throw new Error(`team ${teamId} not found`);
 
-  const games = await fetchGames(row.slug);
+  const games = await fetchGames(row);
   if (!games.length) throw new Error(`empty schedule for ${row.name}`);
   const today = dateKey(new Date());
+  // An NBA season spans New Year. Only replace dates covered by this feed.
+  const through = row.slug === 'raptors'
+    ? games.reduce((last, game) => game.game_date > last ? game.game_date : last, today)
+    : `${today.slice(0, 4)}-12-31`;
   const tx = db.transaction(() => {
     // Replace future fixtures only. Upsert results without erasing older seasons.
-    stmt.deleteFutureGames.run(row.id, today, `${today.slice(0, 4)}-12-31`);
+    stmt.deleteFutureGames.run(row.id, today, through);
     for (const game of games) {
       stmt.upsertGame.run(
         row.id,
@@ -143,8 +157,9 @@ export async function refreshAllTeams(): Promise<TeamRefreshResult[]> {
   return results;
 }
 
-async function fetchGames(slug: string): Promise<GameData[]> {
+async function fetchGames({ slug, external_id }: TeamRow): Promise<GameData[]> {
   if (slug === 'blue-jays') return fetchBlueJaysGames();
+  if (slug === 'raptors') return fetchRaptorsGames(external_id);
   if (slug === 'argos') return fetchArgosGames();
   throw new Error(`unsupported team ${slug}`);
 }
@@ -190,6 +205,57 @@ async function fetchBlueJaysGames(): Promise<GameData[]> {
     tv_channel: pickMlbTvChannel(game),
     venue: game.venue?.name || null
   })));
+}
+
+interface EspnSchedule {
+  events: Array<{
+    id: string;
+    date: string;
+    competitions: Array<{
+      timeValid: boolean;
+      status: { type: { description: string } };
+      venue?: { fullName: string };
+      competitors: Array<{
+        homeAway: 'home' | 'away';
+        team: { id: string; displayName: string };
+        score?: { value: number };
+      }>;
+      broadcasts?: Array<{ region: string; media: { shortName: string } }>;
+    }>;
+  }>;
+}
+
+async function fetchRaptorsGames(teamId: string): Promise<GameData[]> {
+  const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/${teamId}/schedule?region=ca`, {
+    headers: { 'User-Agent': 'ShowTracker/1.0', Accept: 'application/json' }
+  });
+  if (!res.ok) throw new Error(`NBA schedule failed: ${res.status}`);
+  const { events } = await res.json() as EspnSchedule;
+
+  return events.map(({ id, date, competitions }) => {
+    const game = competitions[0];
+    const home = game?.competitors.find(side => side.homeAway === 'home');
+    const away = game?.competitors.find(side => side.homeAway === 'away');
+    const start = new Date(date);
+    if (!id || !date || !Number.isFinite(start.getTime()) || !home || !away ||
+        (home.team.id !== teamId && away.team.id !== teamId)) {
+      throw new Error(`Invalid Raptors game: ${id}`);
+    }
+    return {
+      external_id: id,
+      game_date: dateKey(start),
+      starts_at: game.timeValid ? start.toISOString() : null,
+      status: game.status.type.description,
+      home_team: home.team.displayName,
+      away_team: away.team.displayName,
+      home_score: score(home.score?.value),
+      away_score: score(away.score?.value),
+      home_starting_pitcher: null,
+      away_starting_pitcher: null,
+      tv_channel: game.broadcasts?.find(b => b.region === 'ca')?.media.shortName ?? null,
+      venue: game.venue?.fullName ?? null
+    };
+  });
 }
 
 async function fetchArgosGames(): Promise<GameData[]> {
